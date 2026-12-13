@@ -338,6 +338,86 @@
     return peakNormalise(out.audio, 0.89125, 10);
   }
 
+  // Desert Ant Labs Clear and Who, both opt-in, off by default, in
+  // their own classic worker (desertant-worker.js explains why). If
+  // the worker cannot even load the model package, the same call is
+  // retried on the main thread; that freezes the page while it runs,
+  // which is why it is only the fallback. Either way a failure is
+  // thrown to the caller, which reports it and carries on without
+  // the model - transcription must never depend on these.
+  let desertWorker = null;
+  let desertNextId = 0;
+  const desertPending = new Map();
+
+  function ensureDesertWorker() {
+    if (desertWorker) return desertWorker;
+    desertWorker = new Worker('desertant-worker.js');
+    desertWorker.onmessage = (event) => {
+      const msg = (event && event.data) || {};
+      const entry = desertPending.get(msg.id);
+      if (!entry) return;
+      if (typeof msg.progress === 'string') {
+        setStatus(msg.progress, progressEl.value);
+        return;
+      }
+      desertPending.delete(msg.id);
+      if (msg.ok) entry.resolve(msg);
+      else {
+        const err = new Error(msg.error || 'Desert Ant model failed.');
+        err.stage = msg.stage;
+        entry.reject(err);
+      }
+    };
+    desertWorker.onerror = () => {
+      const err = new Error('Desert Ant worker failed to load.');
+      err.stage = 'load';
+      for (const entry of desertPending.values()) entry.reject(err);
+      desertPending.clear();
+      desertWorker = null;
+    };
+    return desertWorker;
+  }
+
+  function desertSend(type, audio) {
+    return new Promise((resolve, reject) => {
+      const id = ++desertNextId;
+      desertPending.set(id, { resolve, reject });
+      ensureDesertWorker().postMessage({ id, type, audio }, [audio.buffer]);
+    });
+  }
+
+  // Main-thread retry, only when the worker could not load the
+  // package at all. Dynamic import from the same CDN the worker
+  // uses. The page freezes during inference; the status is set
+  // first and given a frame to paint.
+  async function desertMainThread(type, audio) {
+    await new Promise((r) => setTimeout(r, 50));
+    if (type === 'clear') {
+      const mod = await import('https://esm.sh/@desert-ant-labs/clear@6.1.0');
+      const clear = await mod.Clear.load();
+      const result = await clear.enhance(audio, 48000);
+      const out = result.samples || (result.channels && result.channels[0]);
+      if (!out) throw new Error('Clear returned no audio.');
+      return { audio: out };
+    }
+    const mod = await import('https://esm.sh/@desert-ant-labs/who@6.1.0');
+    const who = await mod.Who.load();
+    let diar = await who.diarize({ samples: audio, sampleRate: 48000 });
+    if (typeof diar.keepingSpeakers === 'function') {
+      diar = diar.keepingSpeakers({ minimumShare: 0.05 });
+    }
+    return { turns: (diar.turns || []).map((t) => ({ speaker: t.speaker, start: t.start, end: t.end })) };
+  }
+
+  async function desertAnt(type, audio) {
+    try {
+      return await desertSend(type, audio.slice());
+    } catch (e) {
+      if (e && e.stage === 'load') return desertMainThread(type, audio);
+      throw e;
+    }
+  }
+
   // Preview audio: once cleaned audio exists, the video preview
   // plays it by default (the video element itself is muted, as it
   // always was), with a Cleaned / Original switch under the video
@@ -410,14 +490,16 @@
   // from one chunk. A new row starts when:
   //  - the speaker changes (question sentence = interviewer, anything
   //    else = interviewee; Whisper has no diarization, so a sentence
-  //    ending in ? is the interviewer's question),
+  //    ending in ? is the interviewer's question). When Who turns
+  //    are given, the diarized speaker decides instead, and the row
+  //    carries whoSpeaker for the INTERVIEW column,
   //  - there is a pause before this unit (thought break: the speaker
   //    stopped to gather their thoughts), or
   //  - the current row has reached the chosen interval.
   // A pause is a gap of 0.8s or more between the previous unit's end
   // and this unit's start. Short gaps inside one flowing thought stay
   // in the same row.
-  function groupRows(chunks, intervalSeconds) {
+  function groupRows(chunks, intervalSeconds, turns) {
     const rows = [];
     let cur = null;
     let prevEnd = null;
@@ -432,11 +514,16 @@
         const end = chunkStart + (span * (i + 1)) / sentences.length;
         const isQuestion = /\?\s*$/.test(sentence);
         const speaker = isQuestion ? 'interviewer' : 'interviewee';
+        // Who's speaker for this unit, when diarization ran and a
+        // turn overlaps it. Null keeps the question/answer guess.
+        const whoSpeaker = turns ? window.VTSpeakers.speakerForSpan(turns, start, end) : null;
         const pauseBreak = prevEnd !== null && (start - prevEnd >= 0.8);
-        const speakerChange = cur && cur.speaker !== speaker;
+        const speakerChange = cur && (whoSpeaker !== null || cur.whoSpeaker != null
+          ? cur.whoSpeaker !== whoSpeaker
+          : cur.speaker !== speaker);
         const overInterval = cur && (end - cur.start >= intervalSeconds);
         if (!cur || speakerChange || pauseBreak || overInterval) {
-          cur = { start, end, text: sentence, speaker, isQuestion };
+          cur = { start, end, text: sentence, speaker, isQuestion, whoSpeaker };
           rows.push(cur);
         } else {
           cur.text = (cur.text + ' ' + sentence).trim();
@@ -483,8 +570,12 @@
   // Default speaker for a row: questions are the interviewer, answers
   // are the first interviewee. Whisper cannot tell interviewees apart,
   // so the per-row dropdown is how you fix it when they take turns.
+  // When Who diarized the row, the INTERVIEW column shows Speaker 1,
+  // Speaker 2 and so on instead - same column, same format, and the
+  // dropdown still renames it to a real name.
   function speakerName(row) {
     if (row.speakerOverride) return row.speakerOverride;
+    if (row.whoSpeaker != null) return 'Speaker ' + (row.whoSpeaker + 1);
     if (row.speaker === 'interviewer') return $('fInterviewer').value.trim() || 'Interviewer';
     const list = interviewees();
     return list.length ? list[0] : 'Interviewee';
@@ -840,9 +931,25 @@
       detailEl.textContent = 'This can take a moment for a long file.';
       const extracted = await extractAudio(file);
       if (cancelled) return;
+      // Clear before Whisper, only when ticked: enhancement usually
+      // makes transcription worse, so this is an experiment for
+      // noisy recordings, never the default. A failure is reported
+      // and the original audio is used instead.
+      let whisperSource = extracted.mono48k;
+      if ($('clearBefore').checked) {
+        setStatus('Cleaning the audio with Clear before transcribing...', 4);
+        detailEl.textContent = 'Desert Ant Labs Clear, on your device. First use downloads about 100 MB.';
+        try {
+          const cleared = await desertAnt('clear', extracted.mono48k);
+          if (cancelled) return;
+          whisperSource = cleared.audio;
+        } catch (e) {
+          detailEl.textContent = 'Clear failed (' + (e && e.message ? e.message : e) + '), transcribing the original audio.';
+        }
+      }
       // The 16 kHz feed Whisper hears: high-passed at 80 Hz and
       // peak-normalised. The full-rate audio is kept for cleanup.
-      const audio = prepareForTranscription(extracted.mono48k);
+      const audio = prepareForTranscription(whisperSource);
       const minutes = (extracted.seconds / 60).toFixed(1);
       setStatus('Downloading the Whisper model...', 5);
       detailEl.textContent = 'First use downloads the model; afterwards the browser caches it.';
@@ -852,7 +959,22 @@
       detailEl.textContent = 'Running on your device. A 5-10 min video takes a few minutes.';
       const out = await send('transcribe', { audio: audio.slice() });
       if (cancelled) return;
-      rows = groupRows(out.chunks || [], parseInt($('interval').value, 10) || 30);
+      // Who diarization, only when ticked, on the original audio.
+      // A failure is reported and rows keep the question/answer
+      // guessing, exactly as without the toggle.
+      let turns = null;
+      if ($('whoLabels').checked) {
+        setStatus('Working out who spoke when (Who)...', 60);
+        detailEl.textContent = 'Desert Ant Labs Who, on your device. First use downloads about 90 MB.';
+        try {
+          const diar = await desertAnt('who', extracted.mono48k);
+          if (cancelled) return;
+          turns = diar.turns;
+        } catch (e) {
+          detailEl.textContent = 'Who failed (' + (e && e.message ? e.message : e) + '), keeping the question/answer speaker guessing.';
+        }
+      }
+      rows = groupRows(out.chunks || [], parseInt($('interval').value, 10) || 30, turns);
       if (!rows.length && out.text) rows = [{ start: 0, end: audio.length / 16000, text: out.text.trim(), speaker: 'interviewee', isQuestion: false }];
       renderRows();
       if ($('translate').checked && rows.length) {
@@ -904,6 +1026,8 @@
     cancelled = true;
     if (worker) { try { worker.terminate(); } catch (e) { /* ignore */ } worker = null; }
     pending.clear();
+    if (desertWorker) { try { desertWorker.terminate(); } catch (e) { /* ignore */ } desertWorker = null; }
+    desertPending.clear();
     setStatus('Cancelled.', progressEl.value);
     startBtn.disabled = !file;
     cancelBtn.disabled = true;

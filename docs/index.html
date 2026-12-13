@@ -39,6 +39,12 @@
         <label class="check"><input type="checkbox" id="cleanAudio" checked>
           Clean up audio (DeepFilterNet 3) - reduce noise and boost speech, and add a cleaned .wav download</label>
         <span class="muted">Transcription still uses the original audio; cleanup is for listening and editing. The cleaned .wav is the full length of the video audio, so it stays in sync with the video.</span>
+        <label class="check"><input type="checkbox" id="clearBefore">
+          Clean audio with Clear before transcribing (Desert Ant Labs) - experimental</label>
+        <span class="muted">Off by default. First use downloads about 100 MB, cached afterwards. Denoising before Whisper can help a noisy recording and hurt a clean one, so compare both ways. If Clear fails to load, transcription carries on with the original audio.</span>
+        <label class="check"><input type="checkbox" id="whoLabels">
+          Speaker labels with Who (Desert Ant Labs) - Speaker 1, Speaker 2, ... in the INTERVIEW column</label>
+        <span class="muted">Off by default. First use downloads about 90 MB, cached afterwards. A change of speaker starts a new row, and the INTERVIEW column shows Speaker 1, Speaker 2 and so on; rename a row with its dropdown. If Who fails to load, rows keep the question/answer guessing.</span>
 
         <button id="start" disabled>Transcribe</button>
         <button id="cancel" disabled>Cancel</button>
@@ -100,6 +106,7 @@
     </section>
   </div>
 </main>
+<script src="speakers.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

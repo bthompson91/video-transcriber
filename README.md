@@ -143,6 +143,23 @@ appears once cleaned audio exists; before that the preview is
 silent, as before. If the cleaned track ever fails to start, the
 preview falls back to the original audio.
 
+Two Desert Ant Labs models are available as experiments, both off
+by default and neither needed for transcription. Tick Clean audio
+with Clear before transcribing and Clear (speech enhancement:
+denoise, dereverb, loudness-normalise) runs on the 48 kHz mono
+audio and Whisper hears the enhanced version instead of the
+original; same length out, so timings do not move. This is the
+denoise-before-Whisper path the paragraph above warns about, kept
+behind a toggle so a noisy recording can be compared both ways.
+Tick Speaker labels with Who and Who (speaker diarization) works
+out who spoke when: a change of speaker starts a new row and the
+INTERVIEW column shows Speaker 1, Speaker 2 and so on, in first-
+appearance order, renamable per row with the dropdown as usual.
+Speakers under 5% of the speech are dropped, so a laugh or a
+jingle does not get a number. The sheet format does not change
+either way. If either model fails to load or run, the status line
+says so and transcription carries on without it.
+
 ## Header form
 
 The top half is filled in by hand, except what the page can work
@@ -195,6 +212,20 @@ Single-threaded WASM, no SharedArrayBuffer needed. The model's
 30 ms algorithmic delay is removed from the front of the output,
 so the cleaned audio is exactly the input length.
 
+Clear and Who are Desert Ant Labs models
+(`@desert-ant-labs/clear`, `@desert-ant-labs/who`, SDK 6.1.0,
+weights clear v0.3.0 / who v0.3.4), loaded lazily from esm.sh only
+when their box is ticked, running in a classic Web Worker
+(`docs/desertant-worker.js`) through LiteRT.js WebAssembly, with a
+main-thread retry if the worker cannot load the package. First use
+downloads about 100 MB for Clear (46 MB Wasm core, 48 MB model,
+11 MB LiteRT runtime) and about 90 MB for Who (46 MB Wasm core,
+33 MB model, shared LiteRT runtime); the SDK caches the models in
+the site's private storage. No API key is set: Desert Ant allows
+building and testing without one, and a production app needs a
+free key from platform.desertant.com. Source-available licence,
+free under 100k monthly active devices.
+
 ## Files
 
 - `docs/index.html` - the page and header form
@@ -206,6 +237,10 @@ so the cleaned audio is exactly the input length.
   Hugging Face Hub), and the DeepFilterNet cleanup
 - `docs/df3.js` - DeepFilterNet 3 WASM glue and offline
   file-cleaning (48 kHz mono in, same-length 48 kHz mono out)
+- `docs/desertant-worker.js` - Desert Ant Clear + Who in a classic
+  worker, loaded from esm.sh on first use
+- `docs/speakers.js` - Who turn lookup for row grouping
+  (`speakers.test.cjs` covers it and the groupRows merge)
 - `docs/style.css`
 
 ## Publishing
