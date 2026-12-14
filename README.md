@@ -160,6 +160,24 @@ jingle does not get a number. The sheet format does not change
 either way. If either model fails to load or run, the status line
 says so and transcription carries on without it.
 
+Parakeet TDT 0.6B v3 (NVIDIA, CC-BY 4.0) is an optional third
+model in the Model dropdown, for English and European-language
+audio only: 25 languages, no Tagalog and no Japanese, so the
+Tagalog translation does not apply and its checkbox turns off
+while Parakeet is chosen. It is a transducer, not a Whisper-style
+decoder, so it is fast and does not hallucinate loops in silence,
+with punctuation, capitalisation and word timings built in. The
+int8 ONNX export (istupakov/parakeet-tdt-0.6b-v3-onnx) runs in the
+same worker through ONNX Runtime Web (WASM, single-threaded:
+GitHub Pages sends no cross-origin isolation headers, so there is
+no SharedArrayBuffer). First use downloads about 670 MB, kept in
+the browser's Cache API afterwards. Long audio is cut into pieces
+of at most 25 seconds at the quietest point near each cut, and
+sentence chunks feed the same row grouping as Whisper, so the
+sheet, downloads, Clear and Who all behave the same. If Parakeet
+fails, the status line says so and switching back to a Whisper
+model is the way out; Whisper Large v3 Turbo stays the default.
+
 ## Header form
 
 The top half is filled in by hand, except what the page can work
@@ -239,6 +257,9 @@ free under 100k monthly active devices.
   file-cleaning (48 kHz mono in, same-length 48 kHz mono out)
 - `docs/desertant-worker.js` - Desert Ant Clear + Who in a classic
   worker, loaded from esm.sh on first use
+- `docs/parakeet.js` - Parakeet TDT engine: ONNX download/cache,
+  greedy TDT decoding, word timings, sentence chunks
+  (`parakeet.test.cjs` covers the pure logic)
 - `docs/speakers.js` - Who turn lookup for row grouping
   (`speakers.test.cjs` covers it and the groupRows merge)
 - `docs/style.css`

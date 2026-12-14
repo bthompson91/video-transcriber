@@ -906,6 +906,18 @@
     }
   }
 
+  // Parakeet is English/European only: show its download/language
+  // note and turn the Tagalog translation off while it is chosen,
+  // since there is no Tagalog transcript to translate.
+  function syncModelNote() {
+    const parakeet = $('model').value === 'parakeet';
+    $('modelNote').hidden = !parakeet;
+    $('translate').disabled = parakeet;
+    if (parakeet) $('translate').checked = false;
+  }
+  $('model').addEventListener('change', syncModelNote);
+  syncModelNote();
+
   fileInput.addEventListener('change', () => {
     pickFile(fileInput.files && fileInput.files[0] ? fileInput.files[0] : null, false);
   });
@@ -951,8 +963,11 @@
       // peak-normalised. The full-rate audio is kept for cleanup.
       const audio = prepareForTranscription(whisperSource);
       const minutes = (extracted.seconds / 60).toFixed(1);
-      setStatus('Downloading the Whisper model...', 5);
-      detailEl.textContent = 'First use downloads the model; afterwards the browser caches it.';
+      const parakeet = $('model').value === 'parakeet';
+      setStatus(parakeet ? 'Downloading the Parakeet model (~670 MB, one-time)...' : 'Downloading the Whisper model...', 5);
+      detailEl.textContent = parakeet
+        ? 'Parakeet: English/European languages only. First use downloads about 670 MB; afterwards it is cached on this device.'
+        : 'First use downloads the model; afterwards the browser caches it.';
       await send('load');
       if (cancelled) return;
       setStatus('Transcribing ' + minutes + ' min of audio...', 10);
@@ -977,7 +992,7 @@
       rows = groupRows(out.chunks || [], parseInt($('interval').value, 10) || 30, turns);
       if (!rows.length && out.text) rows = [{ start: 0, end: audio.length / 16000, text: out.text.trim(), speaker: 'interviewee', isQuestion: false }];
       renderRows();
-      if ($('translate').checked && rows.length) {
+      if (!parakeet && $('translate').checked && rows.length) {
         for (let i = 0; i < rows.length; i++) {
           if (cancelled) return;
           setStatus('Translating row ' + (i + 1) + ' of ' + rows.length + '...', 70 + Math.round((i / rows.length) * 28));
