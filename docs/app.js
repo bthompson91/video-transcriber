@@ -73,6 +73,49 @@
     } catch (e) { return null; }
   }
 
+  async function clearSavedFile() {
+    try {
+      const db = await openDb();
+      await new Promise((res, rej) => {
+        const tx = db.transaction('files', 'readwrite');
+        tx.objectStore('files').delete('lastVideo');
+        tx.oncomplete = res;
+        tx.onerror = () => rej(tx.error);
+      });
+    } catch (e) { /* ignore */ }
+  }
+
+  // The browser can lose access to a picked file: it was moved,
+  // renamed or changed on disk after picking, or the copy saved on
+  // the device expired. Reading it then fails with NotReadableError
+  // ("The requested file could not be read..."). That is not a codec
+  // problem, so it must not fall through to the ffmpeg converter
+  // (which reads the same dead file), and the user needs a plain
+  // instruction, not the raw browser error.
+  function isUnreadableFile(e) {
+    return !!(e && (e.name === 'NotReadableError' ||
+      /could not be read/i.test(e.message || '')));
+  }
+
+  const UNREADABLE_MSG = 'The browser lost access to that file - it may have been moved, renamed or changed since it was picked, or it is on a drive the browser cannot reach. Pick the file again, or copy it to this computer first and pick the copy.';
+
+  // Probe a freshly picked or restored file with a 1-byte read, so a
+  // dead reference is caught straight away instead of mid-run.
+  function checkFileReadable(f) {
+    if (!f || !f.slice) return;
+    f.slice(0, 1).arrayBuffer().catch(() => {
+      if (file !== f) return; // a newer pick already replaced it
+      clearSavedFile();
+      file = null;
+      $('fileName').textContent = '';
+      $('fileMeta').textContent = '';
+      $('videoBox').hidden = true;
+      startBtn.disabled = true;
+      detailEl.textContent = '';
+      setStatus(UNREADABLE_MSG, 0);
+    });
+  }
+
   // Header fields survive a reload too, in localStorage.
   const headerIds = ['fStory', 'fLocale', 'fDate', 'fClip', 'fFormat', 'fSegment', 'fCameraOp', 'fCameraUsed', 'fCrew', 'fInterviewer', 'fInterviewees', 'fPaSound', 'fCodec', 'fFrameRate', 'fBitrate'];
   function saveHeader() {
@@ -224,6 +267,9 @@
     try {
       decoded = await decodeBuffer(await file.arrayBuffer());
     } catch (e) {
+      // A dead file reference is not a decode problem: the converter
+      // reads the same file, so it cannot help. Fail straight away.
+      if (isUnreadableFile(e)) throw e;
       // The browser could not decode this file (on a phone this is
       // usually .mts or another camera format). Convert it first.
       setStatus('Your browser could not read this file directly, converting it...', progressEl.value);
@@ -902,6 +948,7 @@
       $('videoBox').hidden = false;
       $('preview').src = URL.createObjectURL(file);
       autoFillFromFile();
+      checkFileReadable(file);
       if (!restored) saveFileOnDevice(file);
     }
   }
@@ -1030,7 +1077,21 @@
         detailEl.textContent = 'Times are HH:MM:SS on every row.';
       }
     } catch (e) {
-      if (!cancelled) setStatus('Failed: ' + (e && e.message ? e.message : e), progressEl.value);
+      if (!cancelled) {
+        if (isUnreadableFile(e)) {
+          // Dead reference: forget the saved copy so it is not
+          // restored again next reload, and say what to do.
+          clearSavedFile();
+          file = null;
+          $('fileName').textContent = '';
+          $('fileMeta').textContent = '';
+          $('videoBox').hidden = true;
+          setStatus(UNREADABLE_MSG + ' Then press Transcribe.', progressEl.value);
+          detailEl.textContent = '';
+        } else {
+          setStatus('Failed: ' + (e && e.message ? e.message : e), progressEl.value);
+        }
+      }
     } finally {
       startBtn.disabled = !file;
       cancelBtn.disabled = true;
